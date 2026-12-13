@@ -4,48 +4,62 @@
 
   outputs = { self, nixpkgs }:
   let
-    system = "x86_64-linux";
-    pkgs = nixpkgs.legacyPackages.${system};
+    systems = [
+      "x86_64-linux"
+      "aarch64-darwin"
+    ];
 
-    pythonEnv = pkgs.python3.withPackages (ps: with ps; [
-      flask
-      gunicorn
-    ]);
+    forAllSystems = f: nixpkgs.lib.genAttrs systems (system:
+      let
+        pkgs = nixpkgs.legacyPackages.${system};
 
-    appCode = pkgs.stdenv.mkDerivation {
-      name = "flask-app-src";
-      src = ./app/.;
-      installPhase = ''
-        mkdir -p $out/app
-        cp -r * $out/app/
-      '';
-    };
+        pythonEnv = pkgs.python3.withPackages (ps: with ps; [
+          flask
+          gunicorn
+        ]);
 
-  in {
-    devShells.${system}.default = pkgs.mkShell {
-      packages = with pkgs; [
-        pythonEnv
-        basedpyright
-      ];
-    };
-
-    packages.${system}.dockerImage = pkgs.dockerTools.buildLayeredImage {
-      name = "website";
-      tag = "latest";
-
-      contents = [ pythonEnv appCode ];
-
-      config = {
-        Cmd = [ "${pythonEnv}/bin/python" "-m" "gunicorn" "--bind" "0.0.0.0:5000" "app:app" ];
-        WorkingDir = "/app";
-        Env = [
-          "FLASK_APP=app.py"
-          "FLASK_ENV=production"
-        ];
-        ExposedPorts = {
-          "5000/tcp" = {};
+        appCode = pkgs.stdenv.mkDerivation {
+          name = "flask-app-src";
+          src = ./app/.;
+          installPhase = ''
+            mkdir -p $out/app
+            cp -r * $out/app/
+          '';
         };
+      in
+      f { inherit pkgs pythonEnv appCode; }
+    );
+  in {
+    devShells = forAllSystems ({ pkgs, pythonEnv, ... }: {
+      default = pkgs.mkShell {
+        packages = [
+          pythonEnv
+          pkgs.basedpyright
+        ];
       };
-    };
+    });
+
+    packages = forAllSystems ({ pkgs, pythonEnv, appCode, ... }:
+      pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+        dockerImage = pkgs.dockerTools.buildLayeredImage {
+          name = "website";
+          tag = "latest";
+
+          contents = [ pythonEnv appCode ];
+
+          config = {
+            Cmd = [ "${pythonEnv}/bin/python" "-m" "gunicorn" "--bind" "0.0.0.0:5000" "app:app" ];
+            WorkingDir = "/app";
+            Env = [
+              "FLASK_APP=app.py"
+              "FLASK_ENV=production"
+            ];
+            ExposedPorts = {
+              "5000/tcp" = {};
+            };
+          };
+        };
+      }
+    );
   };
 }
